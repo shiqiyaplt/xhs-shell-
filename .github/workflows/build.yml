@@ -2,7 +2,6 @@ name: Build APK from ZIP
 
 on:
   push:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -11,6 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,29 +22,50 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        run: |
+          set -e
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          cd "$SDK_ROOT"
+          curl -fsSL -o cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline.zip -d "$SDK_ROOT/cmdline-tools"
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
 
       - name: Install SDK 34
         run: |
+          set -e
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Unzip project
         run: |
+          set -e
           ls -la
-          ZIP=$(ls -1 *.zip | head -n 1)
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "ERROR: no zip file in repo root"; exit 1; fi
           echo "Using ZIP: $ZIP"
-          unzip -o "$ZIP" -d proj
-          ROOT=$(dirname "$(find proj -name settings.gradle | head -n 1)")
-          echo "PROJ_ROOT=$ROOT" >> $GITHUB_ENV
+          unzip -o -q "$ZIP" -d proj
+          SETTINGS=$(find proj -name settings.gradle | head -n 1)
+          if [ -z "$SETTINGS" ]; then echo "ERROR: settings.gradle not found"; ls -R proj | head -50; exit 1; fi
+          ROOT=$(dirname "$SETTINGS")
+          echo "PROJ_ROOT=$ROOT" >> "$GITHUB_ENV"
           echo "Project root: $ROOT"
-          ls -la "$ROOT"
           chmod +x "$ROOT/gradlew" || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2'
 
       - name: Build debug APK
         run: |
+          set -e
           cd "$PROJ_ROOT"
-          if [ -x ./gradlew ]; then ./gradlew assembleDebug --no-daemon --stacktrace; else gradle assembleDebug --no-daemon --stacktrace; fi
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          if [ -f ./gradlew ]; then ./gradlew assembleDebug --no-daemon --stacktrace; else gradle assembleDebug --no-daemon --stacktrace; fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
